@@ -1,0 +1,58 @@
+# Raid Recap Retail automatique : tourne sur les serveurs de GitHub, sans Claude.
+# Horaires en UTC (Paris = UTC+1 l'hiver, UTC+2 l'été).
+name: Raid Recap
+
+on:
+  schedule:
+    - cron: "3,13,23,33,43,53 18-23 * * 1-5"   # lundi-vendredi, 19h-00h50 (Paris, hiver) : nouveaux logs toutes les 10 min
+    - cron: "3 0 * * 2-6"                       # 1h du matin (Paris, hiver), fin de soirée
+    - cron: "23 9 * * *"           # rattrapage quotidien (logs envoyés plus tard, week-end)
+    - cron: "41 5 * * 3"           # mercredi ~6h40 (Paris) : références du top mondial
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "scan, top ou rapport"
+        default: scan
+      rapport:
+        description: "Code ou lien du rapport (mode rapport)"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: raid-recap
+  cancel-in-progress: false
+
+jobs:
+  recap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Analyse
+        env:
+          WCL_CLIENT_ID: ${{ secrets.WCL_CLIENT_ID }}
+          WCL_CLIENT_SECRET: ${{ secrets.WCL_CLIENT_SECRET }}
+          RR_SOURCES: "guild:768009,character:72358181"   # guilde et personnage Retail
+          RR_RAIDS: "Worldcore|Gearhold"     # Midnight saison 3 seulement
+          RR_DIFFS: "4,5"                    # Héroïque et Mythique
+          RR_TOP_VALIDITE_JOURS: "8"
+        run: |
+          MODE="${{ github.event.inputs.mode }}"
+          if [ -z "$MODE" ]; then
+            if [ "${{ github.event.schedule }}" = "41 5 * * 3" ]; then MODE=top; else MODE=scan; fi
+          fi
+          node moteur/auto.mjs "$MODE" ${{ github.event.inputs.rapport }}
+      - name: Publication
+        run: |
+          git config user.name "raid-recap[bot]"
+          git config user.email "raid-recap@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Aucun changement."; exit 0; fi
+          git commit -m "Raid Recap automatique ($(date -u +%Y-%m-%dT%H:%MZ))"
+          git pull --rebase --autostash || true
+          git push
